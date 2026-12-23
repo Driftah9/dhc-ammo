@@ -1,0 +1,371 @@
+// DH Ammo v0.4 - standalone ammo keeper for any ship (works alone, or alongside DH Home)
+// =====================================================================================
+// Put this in its own Programmable Block on the ship. Nothing to rename, nothing to set up.
+//
+// What it does
+//   1. Finds every weapon on this ship and asks the game which ammo each one accepts
+//      (GetAcceptedItems) and how many fit (weapon inventory volume / ammo item volume).
+//   2. Picks one cargo container as the ammo "home" (the one whose Custom Data already has
+//      [DH Ammo], otherwise the biggest) and writes the [DH Ammo] section into its Custom Data:
+//         <ammo>=<count>   <- EDIT THESE. Active (primary) ammo is listed at the top, default =
+//                             what the weapons hold. 0 = off. Raise it above that and the extra
+//                             sits in cargo (conveyors feed it to the weapons as they empty).
+//         ;<ammo>=0        <- other ammo the weapons accept. Remove the ';' and set a number to use it.
+//                             Numbers you set are kept; numbers still at the default follow the weapons.
+//      The weapon/route scan report shows in this PB's Detailed Info, not in the cargo.
+//   3. While docked (any connector Connected), pulls missing ammo from the DOCK's cargo
+//      (only the construct on the other side of our connector, never other docked ships):
+//      weapons first, then the ammo home cargo, then any other cargo on this ship.
+//   4. Writes a status line into this PB's Custom Data for DH Home to read:
+//         DH AmmoState=<0-100>     lowest have/want % across stocked types
+//         DH AmmoStatus=OK | LOW | EMPTY | NO ROUTE | NO WEAPONS
+//      (The per-ammo Want list lives in the AMMO HOME CARGO's Custom Data, not here.)
+//   5. Shows the status + have/want per ammo type on this PB's own screen and in Detailed Info.
+//
+// Arguments:  scan  -> rescan now (also happens automatically every ~16 s)
+//
+// Notes / limits
+//   - "Have" counts the ammo anywhere on this ship (weapons + cargo + other inventories).
+//   - A weapon's primary ammo = what is loaded in it now, else the first type it accepts.
+//     Other types it accepts are listed with Want=0; raise them if you want those too.
+//   - Conveyor route is checked with CanTransferItemTo(ammo home cargo -> weapon).
+//     NO ROUTE means cargo ammo can't reach that weapon (no conveyor path / wrong port).
+//   - Untested in game as of v0.1. Built against the PB API docs, compile-checked with stubs.
+
+const string VER = "DH Ammo v0.4";
+const string SEC = "[DH Ammo]";
+const int SCAN_EVERY = 10;      // runs between rescans (Update100 ~1.67 s each)
+const int MAX_MOVES = 12;       // inventory transfers per run while docked
+
+class AmmoType
+{
+    public MyItemType T;
+    public string Key;          // SubtypeId - what the player edits
+    public double Vol;          // m3 per item
+    public int Def;             // default want = capacity of the weapons that use it as primary
+    public int Want = -1;       // -1 = not set in Custom Data yet
+    public double Have;
+    public int Users;           // weapons that accept it
+}
+
+class Weapon
+{
+    public IMyUserControllableGun B;
+    public IMyInventory Inv;
+    public List<MyItemType> Acc = new List<MyItemType>();
+    public string Prim = "";    // primary ammo key
+    public int Cap;             // how many of the primary fit
+    public bool Route = true;
+}
+
+List<IMyUserControllableGun> gunList = new List<IMyUserControllableGun>();
+List<Weapon> weapons = new List<Weapon>();
+Dictionary<string, AmmoType> types = new Dictionary<string, AmmoType>();
+List<IMyCargoContainer> cargo = new List<IMyCargoContainer>();
+List<IMyTerminalBlock> invBlocks = new List<IMyTerminalBlock>();
+List<IMyShipConnector> connectors = new List<IMyShipConnector>();
+List<IMyCargoContainer> dockCargo = new List<IMyCargoContainer>();
+List<MyItemType> tmpTypes = new List<MyItemType>();
+List<MyInventoryItem> tmpItems = new List<MyInventoryItem>();
+IMyCargoContainer home;
+bool pullEnabled = true;
+Dictionary<string, int> lastDef = new Dictionary<string, int>();   // defaults we wrote last time (PB Storage)
+int runs = 0, moved = 0;
+string lastPull = "", scanInfo = "";
+
+public Program()
+{
+    Runtime.UpdateFrequency = UpdateFrequency.Update100;
+    foreach (var kv in (Storage ?? "").Split(';'))
+    {
+        int eq = kv.IndexOf('='), n;
+        if (eq > 0 && int.TryParse(kv.Substring(eq + 1), out n)) lastDef[kv.Substring(0, eq)] = n;
+    }
+    Scan();
+}
+
+public void Main(string argument, UpdateType updateSource)
+{
+    if ((argument ?? "").Trim().ToLower() == "scan" || ++runs % SCAN_EVERY == 0) Scan();
+    Count();
+    IMyShipConnector dock = DockedTo();
+    if (dock != null && pullEnabled) Pull(dock);
+    else lastPull = dock == null ? "" : "Docked - pulling is off (Pull=false)";
+    Report(dock != null);
+}
+
+// ---------------------------------------------------------------- scan
+void Scan()
+{
+    weapons.Clear();
+    types.Clear();
+
+    GridTerminalSystem.GetBlocksOfType(gunList, g => g.IsSameConstructAs(Me) && g.HasInventory);
+    foreach (var g in gunList)
+    {
+        var w = new Weapon { B = g, Inv = g.GetInventory(0) };
+        w.Inv.GetAcceptedItems(w.Acc, t => t.GetItemInfo().IsAmmo);
+        if (w.Acc.Count == 0) continue;
+
+        // primary = what's loaded now, else first accepted
+        MyItemType prim = w.Acc[0];
+        tmpItems.Clear();
+        w.Inv.GetItems(tmpItems);
+        foreach (var it in tmpItems)
+            foreach (var a in w.Acc)
+                if (it.Type == a) { prim = a; break; }
+
+        foreach (var a in w.Acc)
+        {
+            AmmoType at;
+            if (!types.TryGetValue(a.SubtypeId, out at))
+            {
+                at = new AmmoType { T = a, Key = a.SubtypeId, Vol = a.GetItemInfo().Volume };
+                types[at.Key] = at;
+            }
+            at.Users++;
+        }
+        w.Prim = prim.SubtypeId;
+        double vol = types[w.Prim].Vol;
+        w.Cap = vol > 0 ? (int)Math.Floor((double)w.Inv.MaxVolume / vol + 1e-6) : 0;
+        types[w.Prim].Def += w.Cap;
+        weapons.Add(w);
+    }
+
+    GridTerminalSystem.GetBlocksOfType(cargo, c => c.IsSameConstructAs(Me) && c.HasInventory);
+    GridTerminalSystem.GetBlocksOfType(invBlocks, b => b.IsSameConstructAs(Me) && b.HasInventory);
+    GridTerminalSystem.GetBlocksOfType(connectors, c => c.IsSameConstructAs(Me));
+
+    home = null;
+    foreach (var c in cargo) if (c.CustomData.Contains(SEC)) { home = c; break; }
+    if (home == null)
+        foreach (var c in cargo)
+            if (home == null || (double)c.GetInventory(0).MaxVolume > (double)home.GetInventory(0).MaxVolume) home = c;
+
+    if (home != null) ReadSettings(home.CustomData);
+    foreach (var w in weapons)
+        w.Route = home == null || home.GetInventory(0).CanTransferItemTo(w.Inv, types[w.Prim].T);
+
+    if (home != null) WriteSection();
+}
+
+void ReadSettings(string cd)
+{
+    pullEnabled = true;
+    bool inSec = false;
+    foreach (var raw in cd.Split('\n'))
+    {
+        string l = raw.Trim();
+        if (l.StartsWith("[")) { inSec = l == SEC; continue; }
+        if (!inSec || l.StartsWith(";")) continue;
+        int eq = l.IndexOf('=');
+        if (eq < 0) continue;
+        string k = l.Substring(0, eq).Trim(), v = l.Substring(eq + 1).Trim();
+        if (k.ToLower() == "pull") { pullEnabled = v.ToLower() != "false" && v != "0"; continue; }
+        if (k.StartsWith("Want ")) k = k.Substring(5).Trim();   // old v0.1 format
+        int n;
+        AmmoType at;
+        if (!int.TryParse(v, out n) || !types.TryGetValue(k, out at)) continue;
+        int ld;
+        // a value equal to the default WE wrote last time = not the player's choice -> keep following the default
+        if (lastDef.TryGetValue(k, out ld) && ld == n) continue;
+        at.Want = Math.Max(0, n);
+    }
+}
+
+void WriteSection()
+{
+    var keys = new List<string>(types.Keys);
+    keys.Sort();
+    // active = weapons use it as primary ammo, or the player already set a number for it
+    var sb = new StringBuilder();
+    sb.AppendLine(SEC);
+    sb.AppendLine("Pull=" + (pullEnabled ? "true" : "false"));
+    var off = new List<string>();
+    foreach (var k in keys)
+    {
+        var at = types[k];
+        if (at.Def > 0 || at.Want >= 0) sb.AppendLine(k + "=" + Eff(at));
+        else off.Add(k);
+    }
+    if (off.Count > 0)
+    {
+        sb.AppendLine("; ---- Uncomment for other ammo types ----");
+        foreach (var k in off) sb.AppendLine(";" + k + "=0");
+    }
+
+    // scan report goes to the PB (Detailed Info), not into the cargo
+    var rp = new StringBuilder();
+    var inv = home.GetInventory(0);
+    rp.AppendLine("Ammo home free " + L((double)inv.MaxVolume - (double)inv.CurrentVolume) + " of " + L((double)inv.MaxVolume));
+    var groups = new Dictionary<string, List<Weapon>>();
+    var order = new List<string>();
+    foreach (var w in weapons)
+    {
+        string g = w.B.DefinitionDisplayNameText;
+        if (!groups.ContainsKey(g)) { groups[g] = new List<Weapon>(); order.Add(g); }
+        groups[g].Add(w);
+    }
+    foreach (var g in order)
+    {
+        var list = groups[g];
+        var w0 = list[0];
+        var acc = new List<string>();
+        foreach (var a in w0.Acc) acc.Add(a.SubtypeId == w0.Prim ? a.SubtypeId + "*" : a.SubtypeId);
+        int noRoute = 0;
+        foreach (var w in list) if (!w.Route) noRoute++;
+        rp.AppendLine(g + " x" + list.Count + ": " + string.Join(", ", acc) + "  holds " + w0.Cap + " each"
+                      + (noRoute > 0 ? "  NO ROUTE x" + noRoute : ""));
+    }
+    rp.AppendLine("* = primary ammo for that weapon");
+    scanInfo = rp.ToString();
+
+    string cd = home.CustomData, before = "", after = "";
+    int s = cd.IndexOf(SEC);
+    if (s < 0) before = cd.Length > 0 ? cd.TrimEnd() + "\n\n" : "";
+    else
+    {
+        before = cd.Substring(0, s);
+        int e = cd.IndexOf("\n[", s + SEC.Length);
+        if (e >= 0) after = "\n" + cd.Substring(e + 1);
+    }
+    string nw = before + sb.ToString().TrimEnd() + after;
+    if (nw != cd) home.CustomData = nw;
+    // remember which numbers were defaults (written by us), so a later weapon change can update them
+    lastDef.Clear();
+    var st = new StringBuilder();
+    foreach (var k in keys) if (types[k].Want < 0 && types[k].Def > 0) { lastDef[k] = types[k].Def; st.Append(k + "=" + types[k].Def + ";"); }
+    Storage = st.ToString();
+}
+
+int Eff(AmmoType at) { return at.Want >= 0 ? at.Want : at.Def; }
+
+// ---------------------------------------------------------------- count / pull
+void Count()
+{
+    foreach (var at in types.Values) at.Have = 0;
+    foreach (var b in invBlocks)
+    {
+        if (b.Closed) continue;
+        for (int i = 0; i < b.InventoryCount; i++)
+        {
+            var inv = b.GetInventory(i);
+            foreach (var at in types.Values) at.Have += (double)inv.GetItemAmount(at.T);
+        }
+    }
+}
+
+IMyShipConnector DockedTo()
+{
+    foreach (var c in connectors)
+        if (!c.Closed && c.Status == MyShipConnectorStatus.Connected && c.OtherConnector != null) return c.OtherConnector;
+    return null;
+}
+
+void Pull(IMyShipConnector dock)
+{
+    moved = 0;
+    GridTerminalSystem.GetBlocksOfType(dockCargo, c => !c.IsSameConstructAs(Me) && c.IsSameConstructAs(dock) && c.HasInventory);
+    if (dockCargo.Count == 0) { lastPull = "Docked - dock has no cargo to pull from"; return; }
+    int shortTypes = 0, gotTypes = 0;
+    foreach (var at in types.Values)
+    {
+        int need = Eff(at) - (int)Math.Floor(at.Have + 1e-6);
+        if (need <= 0) continue;
+        shortTypes++;
+        int start = need;
+        // 1. weapons that use it as primary
+        foreach (var w in weapons)
+        {
+            if (need <= 0 || moved >= MAX_MOVES) break;
+            if (w.Prim != at.Key) continue;
+            int room = w.Cap - (int)(double)w.Inv.GetItemAmount(at.T);
+            if (room > 0) need -= Move(at, w.Inv, Math.Min(room, need));
+        }
+        // 2. ammo home, 3. any other cargo on this ship
+        if (need > 0 && home != null) need -= Move(at, home.GetInventory(0), need);
+        foreach (var c in cargo)
+        {
+            if (need <= 0 || moved >= MAX_MOVES) break;
+            if (c != home) need -= Move(at, c.GetInventory(0), need);
+        }
+        at.Have += start - need;
+        if (need < start) gotTypes++;
+    }
+    lastPull = shortTypes == 0 ? "Docked - full" : "Docked - pulling (" + gotTypes + "/" + shortTypes + " types found at dock)";
+}
+
+// move up to n of an ammo type from dock cargo into dst; returns how many moved
+int Move(AmmoType at, IMyInventory dst, int n)
+{
+    int got = 0;
+    foreach (var c in dockCargo)
+    {
+        if (got >= n || moved >= MAX_MOVES) break;
+        var src = c.GetInventory(0);
+        if (!src.CanTransferItemTo(dst, at.T)) continue;
+        tmpItems.Clear();
+        src.GetItems(tmpItems, it => it.Type == at.T);
+        foreach (var it in tmpItems)
+        {
+            if (got >= n || moved >= MAX_MOVES) break;
+            int take = Math.Min(n - got, (int)Math.Floor((double)it.Amount + 1e-6));
+            if (take <= 0) continue;
+            double before = (double)dst.GetItemAmount(at.T);
+            moved++;
+            if (!src.TransferItemTo(dst, it, take)) continue;
+            got += (int)Math.Round((double)dst.GetItemAmount(at.T) - before);   // trust what actually arrived
+        }
+    }
+    return got;
+}
+
+// ---------------------------------------------------------------- report
+void Report(bool docked)
+{
+    int state = 100, stocked = 0, noRoute = 0;
+    bool anyAmmo = false;
+    foreach (var at in types.Values)
+    {
+        if (at.Have > 0) anyAmmo = true;
+        int want = Eff(at);
+        if (want <= 0) continue;
+        stocked++;
+        state = Math.Min(state, (int)Math.Floor(Math.Min(1.0, at.Have / want) * 100));
+    }
+    foreach (var w in weapons) if (!w.Route) noRoute++;
+    if (stocked == 0) state = 100;
+
+    string status = weapons.Count == 0 ? "NO WEAPONS"
+                  : !anyAmmo ? "EMPTY"
+                  : noRoute > 0 ? "NO ROUTE"
+                  : state >= 100 ? "OK" : "LOW";
+    if (weapons.Count == 0) state = 0;
+
+    string mine = "; Set your ammo limits in the [DH Ammo] Custom Data of the ammo home cargo container (not here).\n"
+                + "; This block is rewritten by the script: DH AmmoState / DH AmmoStatus are read by DH Home.\n"
+                + "DH AmmoState=" + state + "\nDH AmmoStatus=" + status + "\n";
+    if (Me.CustomData != mine) Me.CustomData = mine;
+
+    var sb = new StringBuilder();
+    sb.AppendLine(VER);
+    sb.AppendLine("Status: " + status + "  (" + state + "%)");
+    sb.AppendLine("Weapons: " + weapons.Count);
+    sb.AppendLine("Ammo home: " + (home == null ? "NONE - add a cargo container" : home.CustomName));
+    if (noRoute > 0) sb.AppendLine("WARN: " + noRoute + " weapon(s) have no conveyor route from the ammo home");
+    var keys = new List<string>(types.Keys);
+    keys.Sort();
+    foreach (var k in keys)
+    {
+        var at = types[k];
+        sb.AppendLine("  " + k + ": " + (int)at.Have + " / " + Eff(at) + (Eff(at) == 0 ? " (off)" : ""));
+    }
+    if (lastPull != "") sb.AppendLine(lastPull);
+    string txt = sb.ToString();
+    Echo(txt + "\n" + scanInfo);
+    var lcd = Me.GetSurface(0);   // the PB's own screen
+    lcd.ContentType = VRage.Game.GUI.TextPanel.ContentType.TEXT_AND_IMAGE;
+    lcd.WriteText(txt);
+}
+
+string L(double m3) { return (m3 * 1000).ToString("N0") + " L"; }
