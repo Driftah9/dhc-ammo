@@ -1,4 +1,4 @@
-// DHC Ammo v0.7 - standalone ammo keeper for any ship (works alone, or alongside DHC Home)
+// DHC Ammo v0.8 - standalone ammo keeper for any ship (works alone, or alongside DHC Home)
 // =====================================================================================
 // Put this in its own Programmable Block on the ship. Nothing to rename, nothing to set up.
 //
@@ -43,7 +43,7 @@
 //     NO ROUTE means cargo ammo can't reach that weapon (no conveyor path / wrong port).
 //   - Untested in game as of v0.5. Built against the PB API docs, compile-checked with stubs.
 
-const string VER = "DHC Ammo v0.7";
+const string VER = "DHC Ammo v0.8";
 const string SEC = "[DHC Ammo]";
 const int SCAN_EVERY = 10;      // runs between rescans (Update100 ~1.67 s each)
 const int MAX_MOVES = 12;       // inventory transfers per run while docked
@@ -401,7 +401,7 @@ void Report(bool docked)
                   : state >= 100 ? "OK" : "LOW";
     if (weapons.Count == 0) state = 0;
 
-    WritePB("; Status - rewritten by the script.\nDH AmmoState=" + state + "\nDH AmmoStatus=" + status + "\n");
+    WritePB("; Status - rewritten by the script.\nDHC AmmoState=" + state + "\nDHC AmmoStatus=" + status + "\n");
 
     var sb = new StringBuilder();
     sb.AppendLine(VER);

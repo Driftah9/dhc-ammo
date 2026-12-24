@@ -1,0 +1,70 @@
+[h1]DHC Ammo - keeps every weapon on your ship loaded and stocked[/h1]
+
+[b]Drop it in a Programmable Block. It finds your weapons, works out what ammo they take, and keeps them topped up.[/b] Docked at a base or carrier, it pulls the missing ammo from the dock's cargo. No block names, no setup, no timers.
+
+Part of the DHC (Drone Host Controller) family. Works on its own on any ship, or alongside [b]DHC Home[/b], which sends a drone home to reload when DHC Ammo reports it is out of ammo.
+
+[hr][/hr]
+[h2]What it does[/h2]
+[list]
+[*]Finds every weapon on the ship and asks the game which ammo each one accepts and how much fits
+[*]Keeps the weapons loaded and stores the excess in your biggest cargo container
+[*]Docked by connector: pulls missing ammo from the [b]dock's[/b] cargo, weapons first, then your cargo. Only the construct on the other side of your connector is used, never other docked ships
+[*]Shows ammo on hand vs. wanted per type on the PB screen
+[*]Reports a status for other scripts: OK, LOW, EMPTY, NO ROUTE or NO WEAPONS
+[*]Warns when a weapon has no conveyor path from your ammo cargo
+[/list]
+
+[h2]Example[/h2]
+Your drone carries 4 gatlings and a missile launcher, with one cargo container. You paste DHC Ammo into a PB and compile.
+[list]
+[*]It finds the weapons and fills the Custom Data with every ammo type they accept, set to what the weapons hold
+[*]You raise one number so extra autocannon clips sit in cargo for the conveyors to feed in
+[*]The drone returns to the base and docks. The PB screen shows [b]Docked - pulling[/b] and moves ammo out of the base cargo
+[*]Status goes to [b]OK[/b]. The drone is ready to launch again
+[/list]
+
+[h2]Required[/h2]
+[list]
+[*][b]Programmable Block[/b] running this script (its own PB, nothing else on it)
+[*]At least one weapon
+[*]A [b]cargo container[/b] on the ship if you want to carry spare ammo
+[*]A [b]connector[/b] and a base with ammo in its cargo, if you want it to restock while docked
+[*]A conveyor path from your cargo to the weapons, so stored ammo can reach them
+[/list]
+Only blocks on [b]this ship[/b] are used: rotor and piston subgrids count.
+
+[h2]Setup[/h2]
+Paste the script into the PB and compile. On first run it fills the PB's Custom Data. Edit any time; changes apply within about 2 seconds, no recompile.
+[code][DHC Ammo]
+Pull=true
+AutocannonClip=9
+Missile200mm=0
+;Torpedo_Heavy=0[/code]
+[list]
+[*][b]Active ammo[/b] (what your weapons use) is listed at the top. Set the number you want to carry.
+[*][b]0[/b] turns that ammo off. Above what the weapons hold, the extra is stored in cargo.
+[*]Other ammo your weapons accept is listed with a [b];[/b] in front. Remove the ; and set a number to use it.
+[*][b]Pull=false[/b] stops it pulling from docks.
+[*]Numbers you set are kept. Numbers left at the default follow your weapons when you change them.
+[*]A number you set for ammo no weapon uses is parked, and comes back when you add a weapon for it.
+[/list]
+[b]Arguments:[/b] [b]scan[/b] rescans now (it also rescans about every 16 seconds). [b]reset[/b] forgets every number and inspects the weapons from scratch. Use it after a big change to the weapon setup.
+
+[h2]Status for other scripts[/h2]
+DHC Ammo writes two lines into its own PB's Custom Data every run:
+[code]DHC AmmoState=<0-100>
+DHC AmmoStatus=OK | LOW | EMPTY | NO ROUTE | NO WEAPONS[/code]
+AmmoState is the lowest have/wanted percentage across your ammo types. DHC Home reads AmmoStatus: EMPTY sends the drone home to reload, LOW shows a warning.
+
+[h2]Notes[/h2]
+[list]
+[*]"Have" counts ammo anywhere on the ship: weapons, cargo and other inventories
+[*]A weapon's main ammo is what it has loaded now, otherwise the first type it accepts
+[*]NO ROUTE means cargo ammo cannot reach that weapon: check conveyors and ports
+[*]Upgrading from v0.4: settings in a cargo container's [DHC Ammo] section are read once if the PB has none
+[*]Not yet tested in game. Built against the Programmable Block API and compile-checked
+[/list]
+
+[hr][/hr]
+[b]Mods required:[/b] none.
