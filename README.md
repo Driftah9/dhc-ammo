@@ -1,5 +1,7 @@
 # DHC Ammo
 
+> ⚠️ **Development phase.** This project is still in active development and changes often. It is not a complete product. Expect rough edges, untested features, and behaviour that shifts between versions. Test on a copy of your save before relying on it.
+
 **DHC = Drone Host Controller.** A standalone Space Engineers Programmable Block script that keeps a ship's weapons loaded and stocked with ammo. Companion to [DHC Home](https://github.com/Driftah9/dhc-home).
 
 - **Script:** [`scripts/DHC_Ammo.cs`](scripts/DHC_Ammo.cs) (current: v0.8)
